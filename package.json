@@ -1,0 +1,13 @@
+{
+  "name": "kharabiesh-leave-tracker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "نظام الإجازات والمغادرات — واجهة إدخال بسيطة بنفس معادلات ملف الإكسيل",
+  "scripts": {
+    "dev": "netlify dev"
+  },
+  "dependencies": {
+    "@netlify/blobs": "10.7.13"
+  }
+}
