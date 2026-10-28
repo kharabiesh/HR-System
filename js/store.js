@@ -9,6 +9,27 @@ const LS_KEY = 'kharabiesh-leave-tracker-v1';
 const LS_ACCESS = 'kharabiesh-leave-tracker-key';
 const API = '/api/data';
 
+// eslint-disable-next-line no-undef
+export const OFFLINE = typeof __OFFLINE__ !== 'undefined' && __OFFLINE__;
+
+// IndexedDB صغيرة لحفظ رابط ملف البيانات بين الجلسات
+function idb() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('kharabiesh-leave-tracker', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+}
+async function idbGet(k) {
+  try { const db = await idb(); return await new Promise((res) => { const q = db.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => res(q.result || null); q.onerror = () => res(null); }); }
+  catch { return null; }
+}
+async function idbSet(k, v) {
+  try { const db = await idb(); await new Promise((res) => { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = res; t.onerror = res; }); }
+  catch { /* */ }
+}
+
 export const uid = () =>
   (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
 
@@ -24,7 +45,7 @@ export const DEFAULT_SETTINGS = {
 
 // البيانات الموجودة بملف الإكسيل الأصلي (تنحمّل أول مرة فقط)
 function seed() {
-  const E = (name, hireDate, carryDays, carryMin) => ({ id: uid(), name, hireDate, carryDays, carryMin });
+  const E = (name, hireDate, carryDays, carryMin) => ({ id: uid(), name, hireDate, carryDays, carryMin, carryFrom: '2026-01' });
   const employees = [
     E('أحمد خليل', '2018-03-01', 10, 750),
     E('سارة يوسف', '2023-06-15', 4, 220),
@@ -66,9 +87,13 @@ export function emptyState() {
 
 function normalize(s) {
   if (!s || typeof s !== 'object') return null;
+  const settings = { ...DEFAULT_SETTINGS, ...(s.settings || {}) };
+  // بيانات قديمة بدون تاريخ بداية للرصيد المدوّر = كانون الثاني من سنة الاحتساب (نفس الإكسيل)
+  const employees = (Array.isArray(s.employees) ? s.employees : []).map((e) =>
+    (/^\d{4}-\d{2}$/.test(e.carryFrom || '') ? e : { ...e, carryFrom: `${settings.year}-01` }));
   return {
-    settings: { ...DEFAULT_SETTINGS, ...(s.settings || {}) },
-    employees: Array.isArray(s.employees) ? s.employees : [],
+    settings,
+    employees,
     moves: Array.isArray(s.moves) ? s.moves : [],
     updatedAt: s.updatedAt || new Date().toISOString(),
   };
@@ -93,6 +118,14 @@ export const store = {
 
   async init() {
     const local = readLocal();
+    if (OFFLINE) {                              // نسخة الكمبيوتر: بدون سحابة
+      this.mode = 'local';
+      this.state = local || seed();
+      writeLocal(this.state);
+      await this.restoreFile();
+      this.emit();
+      return;
+    }
     const cloud = await this.fetchCloud();
     if (cloud.ok) {
       this.mode = 'cloud';
@@ -143,6 +176,90 @@ export const store = {
     this.state.updatedAt = new Date().toISOString();
     writeLocal(this.state);
     this.pushCloud();
+    this.pushFile();
+    this.emit();
+  },
+
+  // ---------- ملف بيانات على الكمبيوتر (Chrome / Edge) ----------
+  file: null,             // FileSystemFileHandle
+  fileState: 'none',      // 'none' | 'ok' | 'needs-permission' | 'error'
+  fileSupported: typeof window !== 'undefined' && 'showSaveFilePicker' in window,
+
+  async restoreFile() {
+    if (!this.fileSupported) return;
+    const h = await idbGet('dataFile');
+    if (!h) return;
+    this.file = h;
+    const perm = await h.queryPermission({ mode: 'readwrite' }).catch(() => 'denied');
+    if (perm === 'granted') await this.readFromFile();
+    else this.fileState = 'needs-permission';
+  },
+
+  // لازم تنضغط من زر (المتصفح بيطلب إذن)
+  async reconnectFile() {
+    if (!this.file) return false;
+    const perm = await this.file.requestPermission({ mode: 'readwrite' }).catch(() => 'denied');
+    if (perm !== 'granted') { this.fileState = 'needs-permission'; this.emit(false); return false; }
+    await this.readFromFile();
+    writeLocal(this.state);
+    this.emit();
+    return true;
+  },
+
+  async readFromFile() {
+    try {
+      const text = await (await this.file.getFile()).text();
+      const data = text.trim() ? normalize(JSON.parse(text)) : null;
+      if (data) this.state = data;            // الملف هو المرجع
+      else await this.writeFile();
+      this.fileState = 'ok';
+    } catch { this.fileState = 'error'; }
+  },
+
+  async writeFile() {
+    if (!this.file) return;
+    try {
+      const w = await this.file.createWritable();
+      await w.write(JSON.stringify(this.state, null, 2));
+      await w.close();
+      this.fileState = 'ok';
+    } catch { this.fileState = 'needs-permission'; }
+    this.emit(false);
+  },
+
+  _ftimer: null,
+  pushFile() {
+    if (!this.file || this.fileState !== 'ok') return;
+    clearTimeout(this._ftimer);
+    this._ftimer = setTimeout(() => this.writeFile(), 300);
+  },
+
+  // ملف جديد: بيحفظ البيانات الحالية فيه
+  async createFile() {
+    const h = await window.showSaveFilePicker({
+      suggestedName: 'بيانات-الإجازات.json',
+      types: [{ description: 'ملف بيانات الإجازات', accept: { 'application/json': ['.json'] } }],
+    });
+    this.file = h; await idbSet('dataFile', h);
+    await this.writeFile();
+    this.emit();
+  },
+
+  // فتح ملف موجود: بيصير هو المرجع
+  async openFile() {
+    const [h] = await window.showOpenFilePicker({
+      types: [{ description: 'ملف بيانات الإجازات', accept: { 'application/json': ['.json'] } }],
+    });
+    this.file = h; await idbSet('dataFile', h);
+    await this.readFromFile();
+    if (this.fileState !== 'ok') throw new Error('الملف غير صالح');
+    writeLocal(this.state);
+    this.emit();
+  },
+
+  async unlinkFile() {
+    this.file = null; this.fileState = 'none';
+    await idbSet('dataFile', null);
     this.emit();
   },
 

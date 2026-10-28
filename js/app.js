@@ -5,7 +5,7 @@ import {
   LEAVE, EXIT, MONTHS, calcPeriod, dashboard, employeeRow, validateMove,
   fmtHM, fmtDays, parseHM, todayStr,
 } from './calc.js';
-import { store, uid, emptyState, getAccessKey, setAccessKey } from './store.js';
+import { store, uid, emptyState, getAccessKey, setAccessKey, OFFLINE } from './store.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -18,6 +18,8 @@ const fmtDate = (d) => (d ? d.split('-').reverse().join('/') : '');
 const clone = (o) => JSON.parse(JSON.stringify(o));
 
 const ICON = {
+  print: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>',
+  xlsx: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="m9 13 4 5"/><path d="m13 13-4 5"/></svg>',
   edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
   del: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>',
 };
@@ -68,6 +70,16 @@ function renderHeader() {
 }
 function renderSync() {
   const b = $('#syncBadge');
+  b.onclick = null; b.style.cursor = '';
+  if (OFFLINE) {
+    if (store.file && store.fileState === 'ok') { b.dataset.s = 'cloud'; b.textContent = `محفوظ بملف: ${store.file.name}`; return; }
+    if (store.file) {
+      b.dataset.s = 'locked'; b.textContent = 'اضغط هنا لإعادة فتح ملف البيانات'; b.style.cursor = 'pointer';
+      b.onclick = async () => { if (await store.reconnectFile()) toast('تم فتح ملف البيانات'); };
+      return;
+    }
+    b.dataset.s = 'local'; b.textContent = 'محفوظ على هذا المتصفح'; return;
+  }
   if (store.mode === 'locked') { b.dataset.s = 'locked'; b.textContent = 'السحابة مقفلة — أدخل المفتاح من الإعدادات'; return; }
   if (store.mode === 'local') { b.dataset.s = 'local'; b.textContent = 'محفوظ على هذا الجهاز'; return; }
   const m = { saving: ['saving', 'جارِ الحفظ…'], error: ['error', 'تعذّر الحفظ على السحابة'] }[store.syncState] || ['cloud', 'محفوظ على السحابة'];
@@ -91,8 +103,7 @@ function renderEntry() {
   const keep = sel.value;
   fillEmpSelect(sel, keep);
   if (!$('#mvDate').value) $('#mvDate').value = todayStr();
-  $('.carry-d').textContent = `رصيد إجازات مدوّر من ${period().YR - 1} (أيام)`;
-  $('.carry-m').textContent = `رصيد مغادرات مدوّر من ${period().YR - 1} (س:د)`;
+  if (!$('#emFromM')) $('#emCarryFrom').innerHTML = carryFromHTML('emFromM', 'emFromY');
   updateTypeFields();
   updatePreview();
   renderRecent();
@@ -178,15 +189,28 @@ function bindEntry() {
     e.preventDefault();
     const res = readEmpForm({
       name: $('#emName'), hireDate: $('#emHire'), carryDays: $('#emCarryD'), carryMin: $('#emCarryM'),
+      fromM: $('#emFromM'), fromY: $('#emFromY'),
     }, $('#emError'));
     if (!res) return;
     const emp = { id: uid(), ...res };
     store.update((s) => s.employees.push(emp));
     e.target.reset();
+    $('#emCarryFrom').innerHTML = carryFromHTML('emFromM', 'emFromY');
     $('#mvEmp').value = emp.id;
     updatePreview();
     toast(`تمت إضافة ${emp.name}`);
   });
+}
+
+// حقل "الرصيد المدوّر كما في بداية شهر / سنة"
+function carryFromHTML(idM, idY, value) {
+  const [y, m] = (value || `${period().YR}-01`).split('-').map(Number);
+  return `<div class="field"><span class="label">الرصيد المدوّر كما في بداية</span>
+    <div class="row2 tight">
+      <select id="${idM}" aria-label="شهر بداية الرصيد المدوّر">${MONTHS.map((n, i) => `<option value="${i + 1}" ${i + 1 === m ? 'selected' : ''}>${n}</option>`).join('')}</select>
+      <input type="number" id="${idY}" min="2000" max="2100" value="${y}" aria-label="سنة بداية الرصيد المدوّر" inputmode="numeric">
+    </div>
+    <small>الحساب بيبلش من هذا الشهر: بينضاف عليه الاكتساب الشهري وبتنخصم الحركات من هون ورايح.</small></div>`;
 }
 
 // يتحقق من بيانات الموظف (للإضافة وللتعديل)
@@ -202,7 +226,10 @@ function readEmpForm(els, errEl, editingId) {
   if (!Number.isFinite(carryDays)) return bad(els.carryDays, 'الرصيد المدوّر لازم يكون رقم');
   const carryMin = els.carryMin.value.trim() === '' ? 0 : parseHM(els.carryMin.value);
   if (!Number.isFinite(carryMin)) return bad(els.carryMin, 'اكتب رصيد المغادرات بصيغة ساعات:دقائق مثل 12:30');
-  return { name, hireDate: els.hireDate.value, carryDays, carryMin };
+  const fy = Number(els.fromY.value);
+  if (!Number.isInteger(fy) || fy < 2000 || fy > 2100) return bad(els.fromY, 'اكتب سنة صحيحة لبداية الرصيد المدوّر');
+  const carryFrom = `${fy}-${String(els.fromM.value).padStart(2, '0')}`;
+  return { name, hireDate: els.hireDate.value, carryDays, carryMin, carryFrom };
 }
 
 // ============================================================
@@ -210,18 +237,18 @@ function readEmpForm(els, errEl, editingId) {
 // ============================================================
 function openEmpDialog(emp) {
   const isNew = !emp;
-  emp = emp || { name: '', hireDate: '', carryDays: 0, carryMin: 0 };
-  const yr = period().YR;
+  emp = emp || { name: '', hireDate: '', carryDays: 0, carryMin: 0, carryFrom: `${period().YR}-01` };
   $('#editTitle').textContent = isNew ? 'إضافة موظف' : 'تعديل بيانات الموظف';
   $('#editFields').innerHTML = `
     <div class="field"><label for="dName">اسم الموظف</label><input type="text" id="dName" value="${esc(emp.name)}"></div>
     <div class="field"><label for="dHire">تاريخ التعيين</label><input type="date" id="dHire" value="${esc(emp.hireDate)}"></div>
     <div class="row2">
-      <div class="field"><label for="dCD">رصيد إجازات مدوّر من ${yr - 1} (أيام)</label><input type="number" step="0.5" id="dCD" value="${esc(emp.carryDays)}"></div>
-      <div class="field"><label for="dCM">رصيد مغادرات مدوّر من ${yr - 1} (س:د)</label><input type="text" dir="ltr" id="dCM" value="${esc(fmtHM(emp.carryMin).replace('سالب ', '-'))}"></div>
-    </div>`;
+      <div class="field"><label for="dCD">رصيد إجازات مدوّر (أيام)</label><input type="number" step="0.5" id="dCD" value="${esc(emp.carryDays)}"></div>
+      <div class="field"><label for="dCM">رصيد مغادرات مدوّر (س:د)</label><input type="text" dir="ltr" id="dCM" value="${esc(fmtHM(emp.carryMin).replace('سالب ', '-'))}"></div>
+    </div>
+    ${carryFromHTML('dFromM', 'dFromY', emp.carryFrom)}`;
   openDialog(() => {
-    const res = readEmpForm({ name: $('#dName'), hireDate: $('#dHire'), carryDays: $('#dCD'), carryMin: $('#dCM') }, $('#editError'), emp.id);
+    const res = readEmpForm({ name: $('#dName'), hireDate: $('#dHire'), carryDays: $('#dCD'), carryMin: $('#dCM'), fromM: $('#dFromM'), fromY: $('#dFromY') }, $('#editError'), emp.id);
     if (!res) return false;
     const snap = clone(S());
     if (isNew) store.update((s) => s.employees.push({ id: uid(), ...res }));
@@ -309,6 +336,62 @@ function renderData() {
 }
 
 // ---------- لوحة التحكم ----------
+// ---------- طباعة / PDF و Excel من كل صفحة ----------
+const exportBar = (extra = '') => `
+  <div class="export-bar">
+    ${extra}
+    <button class="btn btn--ghost btn--sm" data-x="print" type="button">${ICON.print} طباعة / PDF</button>
+    <button class="btn btn--ghost btn--sm" data-x="xlsx" type="button">${ICON.xlsx} Excel</button>
+  </div>`;
+
+function bindExport(el, title, kind, opts) {
+  const pb = $('[data-x="print"]', el); if (pb) pb.onclick = () => printView(title);
+  const xb = $('[data-x="xlsx"]', el); if (xb) xb.onclick = () => exportExcel(kind, opts);
+}
+
+async function exportExcel(kind, opts) {
+  try {
+    const { exportView } = await import('./excel.js');
+    await exportView(S(), kind, opts);
+    toast('تم تجهيز ملف Excel');
+  } catch (err) { toast(err.message || 'تعذّر التصدير'); }
+}
+
+function fillPrintHead(box, title) {
+  const p = period();
+  box.innerHTML = `
+    <img src="${$('.brand__logo').getAttribute('src')}" alt="خرابيش">
+    <div class="print-head__t"><b>${esc(title)}</b>
+      <span>${p.curM ? `شهر الاحتساب: ${MONTHS[p.curM - 1]} ${p.YR} · الأرصدة حتى ${fmtDate(p.curEnd)}` : `سنة ${p.YR}`}</span></div>
+    <div class="print-head__d">تاريخ الطباعة<br><b>${fmtDate(todayStr())}</b></div>`;
+}
+
+// المتصفح بيفتح نافذة الطباعة — منها "حفظ كـ PDF"
+function printView(title, mode) {
+  const oldTitle = document.title;
+  document.title = `${title} - ${todayStr()}`;     // اسم ملف الـ PDF
+  if (mode !== 'all') fillPrintHead($('#printHead'), title);
+  const done = () => {
+    document.title = oldTitle;
+    document.body.classList.remove('printing-all');
+    $('#printAll').innerHTML = '';
+  };
+  window.addEventListener('afterprint', done, { once: true });
+  setTimeout(() => window.print(), 50);
+}
+
+function printAllStatements() {
+  const p = period();
+  const rows = sortedEmps().map((e) => employeeRow(e, S().moves, S().settings, p));
+  if (!rows.length) return toast('لا يوجد موظفين');
+  const box = $('#printAll');
+  box.innerHTML = rows.map((r) => `<section class="print-page"><div class="print-head"></div>${statementHTML(r, p)}</section>`).join('');
+  $$('.print-head', box).forEach((h, i) => fillPrintHead(h, `كشف رصيد الموظف: ${rows[i].emp.name}`));
+  document.body.classList.add('printing-all');
+  printView('كشوفات كل الموظفين', 'all');
+}
+
+// ---------- لوحة التحكم ----------
 function panelDashboard(el) {
   const p = period();
   const d = dashboard(S(), p);
@@ -316,7 +399,10 @@ function panelDashboard(el) {
   const rows = [...d.rows].sort((a, b) => order[a.level] - order[b.level] || a.emp.name.localeCompare(b.emp.name, 'ar'));
   const kpi = (k, v, alert) => `<div class="kpi ${alert ? 'alert' : ''}"><div class="k">${k}</div><div class="v">${v}</div></div>`;
   el.innerHTML = `
-    <div class="section-title"><h2>لوحة التحكم</h2><p>ملخص الإجازات والمغادرات — ${p.curM ? `${MONTHS[p.curM - 1]} ${p.YR}` : '—'}</p></div>
+    <div class="toolbar">
+      <div class="section-title" style="margin:0"><h2>لوحة التحكم</h2><p>ملخص الإجازات والمغادرات — ${p.curM ? `${MONTHS[p.curM - 1]} ${p.YR}` : '—'}</p></div>
+      <span class="grow"></span>${exportBar()}
+    </div>
     <div class="kpis">
       ${kpi('عدد الموظفين', d.count)}
       ${kpi('إجازات الشهر الحالي (أيام)', fmtDays(d.monthD))}
@@ -338,6 +424,7 @@ function panelDashboard(el) {
         </tr>`).join('') : '<tr><td colspan="7" class="empty">لا يوجد موظفين</td></tr>'}</tbody>
     </table></div>`;
   bindNameLinks(el);
+  bindExport(el, 'لوحة التحكم - الإجازات والمغادرات', 'dashboard');
 }
 
 function bindNameLinks(el) {
@@ -352,35 +439,41 @@ function panelEmployees(el) {
     <div class="toolbar">
       <div class="section-title" style="margin:0"><h2>الموظفين والأرصدة</h2><p>${rows.length} موظف · الأرصدة حتى ${fmtDate(p.curEnd)}</p></div>
       <span class="grow"></span>
+      ${exportBar(`<button class="btn btn--ghost btn--sm" id="allSt" type="button">${ICON.print} كشوفات كل الموظفين</button>
+        <button class="btn btn--ghost btn--sm" id="allStX" type="button">${ICON.xlsx} كشوفات الكل Excel</button>`)}
       <button class="btn btn--primary btn--sm" id="addEmp" type="button">+ موظف جديد</button>
     </div>
     <div class="table-wrap"><table>
       <thead><tr>
-        <th>#</th><th>اسم الموظف</th>
+        <th>#</th><th>اسم الموظف</th><th class="no-print"></th>
         <th class="num">رصيد الإجازات الحالي (أيام)</th><th class="num">رصيد المغادرات الحالي (س:د)</th><th>حالة الرصيد</th>
         <th>الفئة</th><th class="num">سنوات الخدمة</th><th>تاريخ التعيين</th>
         <th class="num">إجازات مأخوذة هذه السنة</th><th class="num">مغادرات مأخوذة هذه السنة</th>
-        <th class="num">مدوّر من ${p.YR - 1} (أيام)</th><th class="num">مدوّر من ${p.YR - 1} (س:د)</th><th></th>
+        <th class="num">الرصيد المدوّر (أيام)</th><th class="num">الرصيد المدوّر (س:د)</th><th>المدوّر كما في بداية</th>
       </tr></thead>
       <tbody>${rows.length ? rows.map((r, i) => `
         <tr class="${r.level === 'neg' ? 'is-neg' : ''}">
           <td>${i + 1}</td>
           <td><button class="name-link" data-st="${r.emp.id}">${esc(r.emp.name)}</button></td>
+          <td class="no-print"><div class="row-actions">
+            <button class="icon-btn" data-edit="${r.emp.id}" title="تعديل الموظف والرصيد المدوّر" aria-label="تعديل ${esc(r.emp.name)}">${ICON.edit}</button>
+            <button class="icon-btn" data-del="${r.emp.id}" title="حذف" aria-label="حذف ${esc(r.emp.name)}">${ICON.del}</button>
+          </div></td>
           <td class="num"><b>${days(r.balD)}</b></td><td class="num"><b>${hm(r.balM)}</b></td>
           <td>${chip(r.status, r.level)}</td>
           <td>${esc(r.category)}</td><td class="num">${r.svcYears ?? '—'}</td><td>${fmtDate(r.emp.hireDate)}</td>
           <td class="num">${fmtDays(r.takenD)}</td><td class="num">${fmtHM(r.takenM)}</td>
           <td class="num">${days(Number(r.emp.carryDays) || 0)}</td><td class="num">${hm(Number(r.emp.carryMin) || 0)}</td>
-          <td><div class="row-actions">
-            <button class="icon-btn" data-edit="${r.emp.id}" title="تعديل" aria-label="تعديل ${esc(r.emp.name)}">${ICON.edit}</button>
-            <button class="icon-btn" data-del="${r.emp.id}" title="حذف" aria-label="حذف ${esc(r.emp.name)}">${ICON.del}</button>
-          </div></td>
-        </tr>`).join('') : '<tr><td colspan="13" class="empty">لا يوجد موظفين — أضف أول موظف</td></tr>'}</tbody>
+          <td>${r.carry.label}</td>
+        </tr>`).join('') : '<tr><td colspan="14" class="empty">لا يوجد موظفين — أضف أول موظف</td></tr>'}</tbody>
     </table></div>`;
   $('#addEmp').onclick = () => openEmpDialog(null);
+  $('#allSt').onclick = printAllStatements;
+  $('#allStX').onclick = () => exportExcel('statements');
   $$('[data-edit]', el).forEach((b) => { b.onclick = () => openEmpDialog(S().employees.find((e) => e.id === b.dataset.edit)); });
   $$('[data-del]', el).forEach((b) => { b.onclick = () => deleteEmployee(b.dataset.del); });
   bindNameLinks(el);
+  bindExport(el, 'كشف أرصدة الموظفين', 'employees');
 }
 
 // ---------- سجل الحركات ----------
@@ -396,10 +489,14 @@ function panelMoves(el) {
   list.sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || '').localeCompare(a.createdAt || ''));
   const totD = list.filter((m) => m.type === LEAVE).reduce((t, m) => t + (Number(m.days) || 0), 0);
   const totM = list.filter((m) => m.type === EXIT).reduce((t, m) => t + (Number(m.minutes) || 0), 0);
+  const filterNote = [f.emp && empName(f.emp), f.type, f.month && MONTHS[f.month - 1], f.q && `"${f.q}"`].filter(Boolean).join(' · ');
 
   el.innerHTML = `
-    <div class="section-title"><h2>سجل الحركات</h2><p>${list.length} حركة${list.length !== S().moves.length ? ` من أصل ${S().moves.length}` : ''}</p></div>
     <div class="toolbar">
+      <div class="section-title" style="margin:0"><h2>سجل الحركات</h2><p>${list.length} حركة${list.length !== S().moves.length ? ` من أصل ${S().moves.length}` : ''}${filterNote ? ` · ${esc(filterNote)}` : ''}</p></div>
+      <span class="grow"></span>${exportBar()}
+    </div>
+    <div class="toolbar no-print">
       <select id="fEmp" aria-label="فلترة حسب الموظف"><option value="">كل الموظفين</option>${sortedEmps().map((e) => `<option value="${e.id}" ${f.emp === e.id ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select>
       <select id="fType" aria-label="نوع الحركة"><option value="">كل الأنواع</option><option ${f.type === LEAVE ? 'selected' : ''}>${LEAVE}</option><option ${f.type === EXIT ? 'selected' : ''}>${EXIT}</option></select>
       <select id="fMonth" aria-label="الشهر"><option value="">كل أشهر ${p.YR}</option>${MONTHS.map((m, i) => `<option value="${i + 1}" ${String(f.month) === String(i + 1) ? 'selected' : ''}>${m}</option>`).join('')}</select>
@@ -408,22 +505,22 @@ function panelMoves(el) {
       <a class="btn btn--primary btn--sm" href="#entry">+ حركة جديدة</a>
     </div>
     <div class="table-wrap"><table>
-      <thead><tr><th>التاريخ</th><th>اسم الموظف</th><th>نوع الحركة</th><th class="num">عدد أيام الإجازة</th><th class="num">مدة المغادرة (س:د)</th><th>ملاحظات</th><th>تحقق</th><th></th></tr></thead>
+      <thead><tr><th>التاريخ</th><th>اسم الموظف</th><th>نوع الحركة</th><th class="num">عدد أيام الإجازة</th><th class="num">مدة المغادرة (س:د)</th><th>ملاحظات</th><th>تحقق</th><th class="no-print"></th></tr></thead>
       <tbody>${list.length ? list.map((m) => {
-        const v = validateMove(m, S().employees);
+        const v = validateMove(m, S().employees, S().settings);
         return `<tr>
           <td>${fmtDate(m.date)}</td><td>${esc(empName(m.empId))}</td>
           <td><span class="chip ${m.type === LEAVE ? 'chip--low' : 'chip--ok'}">${m.type}</span></td>
           <td class="num">${m.type === LEAVE ? fmtDays(m.days) : ''}</td><td class="num">${m.type === EXIT ? fmtHM(m.minutes) : ''}</td>
           <td style="white-space:normal;min-width:140px">${esc(m.notes)}</td>
           <td>${v === '✓' ? '<span class="chip chip--ok">✓</span>' : chip(v, 'neg')}</td>
-          <td><div class="row-actions">
+          <td class="no-print"><div class="row-actions">
             <button class="icon-btn" data-edit="${m.id}" title="تعديل" aria-label="تعديل الحركة">${ICON.edit}</button>
             <button class="icon-btn" data-del="${m.id}" title="حذف" aria-label="حذف الحركة">${ICON.del}</button>
           </div></td>
         </tr>`;
       }).join('') : '<tr><td colspan="8" class="empty">لا يوجد حركات مطابقة</td></tr>'}</tbody>
-      ${list.length ? `<tfoot><tr><td colspan="3">المجموع</td><td class="num">${fmtDays(totD)}</td><td class="num">${fmtHM(totM)}</td><td colspan="3"></td></tr></tfoot>` : ''}
+      ${list.length ? `<tfoot><tr><td colspan="3">المجموع</td><td class="num">${fmtDays(totD)}</td><td class="num">${fmtHM(totM)}</td><td colspan="2"></td><td class="no-print"></td></tr></tfoot>` : ''}
     </table></div>`;
   $('#fEmp').onchange = (e) => { f.emp = e.target.value; render(); };
   $('#fType').onchange = (e) => { f.type = e.target.value; render(); };
@@ -431,32 +528,25 @@ function panelMoves(el) {
   $('#fQ').oninput = (e) => { f.q = e.target.value; render(); };
   $$('[data-edit]', el).forEach((b) => { b.onclick = () => openMoveDialog(S().moves.find((m) => m.id === b.dataset.edit)); });
   $$('[data-del]', el).forEach((b) => { b.onclick = () => deleteMove(b.dataset.del); });
+  bindExport(el, `سجل الحركات${filterNote ? ' - ' + filterNote : ''}`, 'moves', { list });
 }
 
 // ---------- كشف موظف ----------
-function panelStatement(el, arg) {
-  const emps = sortedEmps();
-  const p = period();
-  const emp = emps.find((e) => e.id === arg) || emps[0];
-  if (!emp) { el.innerHTML = '<p class="empty">لا يوجد موظفين بعد.</p>'; return; }
-  const r = employeeRow(emp, S().moves, S().settings, p);
+function statementHTML(r, p) {
+  const emp = r.emp;
   const st = r.statement;
-  el.innerHTML = `
-    <div class="toolbar">
-      <select id="stEmp" aria-label="اختر الموظف">${emps.map((e) => `<option value="${e.id}" ${e.id === emp.id ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select>
-      <span class="grow"></span>
-      <button class="btn btn--ghost btn--sm" id="stEdit" type="button">تعديل بيانات الموظف</button>
-      <button class="btn btn--ghost btn--sm" id="stPrint" type="button">طباعة الكشف</button>
-    </div>
+  const dash = '<span class="pending">—</span>';
+  return `
     <div class="section-title"><h2>كشف رصيد الموظف: ${esc(emp.name)}</h2><p>سنة ${p.YR}</p></div>
     <div class="st-head">
       <div class="facts">
         <div><div class="k">تاريخ التعيين</div><div class="v">${fmtDate(emp.hireDate)}</div></div>
-        <div><div class="k">سنة التعيين</div><div class="v">${r.hireYear}</div></div>
         <div><div class="k">سنوات الخدمة (اليوم)</div><div class="v">${r.svcYears ?? '—'}</div></div>
         <div><div class="k">الفئة</div><div class="v">${esc(r.category)}</div></div>
-        <div><div class="k">رصيد إجازات مدوّر من ${p.YR - 1}</div><div class="v" dir="ltr" style="text-align:right">${fmtDays(Number(emp.carryDays) || 0)}</div></div>
-        <div><div class="k">رصيد مغادرات مدوّر من ${p.YR - 1}</div><div class="v" dir="ltr" style="text-align:right">${fmtHM(Number(emp.carryMin) || 0)}</div></div>
+        <div><div class="k">الرصيد المدوّر كما في بداية</div><div class="v">${r.carry.label}</div></div>
+        <div><div class="k">رصيد إجازات مدوّر (أيام)</div><div class="v" dir="ltr" style="text-align:right">${fmtDays(Number(emp.carryDays) || 0)}</div></div>
+        <div><div class="k">رصيد مغادرات مدوّر (س:د)</div><div class="v" dir="ltr" style="text-align:right">${fmtHM(Number(emp.carryMin) || 0)}</div></div>
+        ${r.carry.y < p.YR ? `<div class="wide"><div class="k">رصيد بداية ${p.YR} (محسوب من ${r.carry.label})</div><div class="v">${fmtDays(st.yearOpenD)} يوم · ${fmtHM(st.yearOpenM)}</div></div>` : ''}
       </div>
       <div class="balance">
         <div class="kpi"><div class="k">رصيد الإجازات الحالي (أيام)</div><div class="v ${r.balD < 0 ? 'neg-v' : ''}">${fmtDays(r.balD)}</div></div>
@@ -471,7 +561,13 @@ function panelStatement(el, arg) {
           <th class="num">رصيد أول الشهر</th><th class="num">المكتسب</th><th class="num">المأخوذة</th><th class="num">نهاية الشهر</th>
           <th class="num">رصيد أول الشهر</th><th class="num">المكتسب</th><th class="num">المأخوذة</th><th class="num">نهاية الشهر</th><th>حالة الرصيد</th></tr>
       </thead>
-      <tbody>${st.rows.map((x) => `
+      <tbody>${st.rows.map((x) => x.pending ? `
+        <tr class="is-pending ${x.current ? 'is-current' : ''}">
+          <td>${x.name}${x.current ? ' <small>(الحالي)</small>' : ''}</td><td>${fmtDate(x.start)}</td><td>${fmtDate(x.end)}</td>
+          <td class="num">${dash}</td><td class="num">${dash}</td><td class="num">${dash}</td><td class="num">${dash}</td>
+          <td class="num">${dash}</td><td class="num">${dash}</td><td class="num">${dash}</td><td class="num">${dash}</td>
+          <td><small>قبل بداية الرصيد المدوّر</small></td>
+        </tr>` : `
         <tr class="${x.current ? 'is-current' : ''} ${x.future ? 'is-future' : ''} ${x.status.startsWith('⚠') ? 'is-neg' : ''}">
           <td>${x.name}${x.current ? ' <small>(الحالي)</small>' : ''}</td><td>${fmtDate(x.start)}</td><td>${fmtDate(x.end)}</td>
           <td class="num">${days(x.openD)}</td><td class="num">${fmtDays(x.earnD)}</td><td class="num">${fmtDays(x.takenD)}</td><td class="num"><b>${days(x.closeD)}</b></td>
@@ -481,9 +577,25 @@ function panelStatement(el, arg) {
       <tfoot><tr><td colspan="3">المجموع</td><td></td><td class="num">${fmtDays(st.totals.earnD)}</td><td class="num">${fmtDays(st.totals.takenD)}</td><td></td>
         <td></td><td class="num">${fmtHM(st.totals.earnM)}</td><td class="num">${fmtHM(st.totals.takenM)}</td><td></td><td></td></tr></tfoot>
     </table></div>`;
+}
+
+function panelStatement(el, arg) {
+  const emps = sortedEmps();
+  const p = period();
+  const emp = emps.find((e) => e.id === arg) || emps[0];
+  if (!emp) { el.innerHTML = '<p class="empty">لا يوجد موظفين بعد.</p>'; return; }
+  const r = employeeRow(emp, S().moves, S().settings, p);
+  el.innerHTML = `
+    <div class="toolbar">
+      <select id="stEmp" aria-label="اختر الموظف">${emps.map((e) => `<option value="${e.id}" ${e.id === emp.id ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select>
+      <span class="grow"></span>
+      <button class="btn btn--ghost btn--sm" id="stEdit" type="button">${ICON.edit} تعديل الموظف والرصيد المدوّر</button>
+      ${exportBar()}
+    </div>
+    ${statementHTML(r, p)}`;
   $('#stEmp').onchange = (e) => { location.hash = `data/statement/${e.target.value}`; };
-  $('#stPrint').onclick = () => window.print();
   $('#stEdit').onclick = () => openEmpDialog(emp);
+  bindExport(el, `كشف رصيد الموظف ${emp.name}`, 'statement', { empId: emp.id });
 }
 
 // ---------- الإعدادات ----------
@@ -517,7 +629,7 @@ function panelSettings(el) {
             <button class="btn btn--ghost btn--danger" id="aClear" type="button">مسح كل البيانات والبدء من جديد</button>
           </div>
         </section>
-        <section class="card">
+        ${OFFLINE ? offlineSaveCard() : `<section class="card">
           <h2 class="subhead" style="margin-bottom:12px">مكان الحفظ</h2>
           <p style="margin:0 0 12px;font-size:14px;color:var(--ink-2)">${store.mode === 'cloud'
             ? 'البيانات محفوظة على السحابة (Netlify) — أي جهاز بيفتح الرابط بيشوف نفس البيانات.'
@@ -526,7 +638,7 @@ function panelSettings(el) {
               : 'البيانات محفوظة على هذا المتصفح فقط. لتصير مشتركة بين الأجهزة انشر الموقع مع الـ Function (شوف README).'}</p>
           <div class="field"><label for="aKey">مفتاح الوصول (إذا مفعّل)</label>
             <div style="display:flex;gap:8px"><input type="text" id="aKey" dir="ltr" value="${esc(getAccessKey())}" autocomplete="off"><button class="btn btn--ghost btn--sm" id="aKeySave" type="button">حفظ</button></div></div>
-        </section>
+        </section>`}
         <section class="card">
           <h2 class="subhead" style="margin-bottom:12px">طريقة الاحتساب</h2>
           <ol class="help">
@@ -534,7 +646,8 @@ function panelSettings(el) {
             <li>الفئة بتتغير لحالها بالشهر اللي بكمل فيه الموظف ${s.thresh} سنوات.</li>
             <li>الإجازات (أيام) والمغادرات (ساعات) منفصلة تماماً، والساعات ما بتتحول لأيام.</li>
             <li>إذا الرصيد نزل تحت الصفر بينكتب (سالب) وبيظهر بالتنبيهات.</li>
-            <li>بداية سنة جديدة: غيّر سنة الاحتساب وعدّل الرصيد المدوّر لكل موظف من كشفه.</li>
+            <li>الرصيد المدوّر لكل موظف إله تاريخ بداية (شهر وسنة) بتحدده من تعديل الموظف، والحساب بيبلش منه. الحركات قبله ما بتنحسب.</li>
+            <li>بداية سنة جديدة: غيّر سنة الاحتساب بس — الرصيد بيكمل حسابه لحاله من تاريخ بداية المدوّر.</li>
           </ol>
         </section>
       </div>
@@ -598,7 +711,33 @@ function panelSettings(el) {
     store.replace(fresh);
     toast('تم مسح البيانات', snap);
   };
-  $('#aKeySave').onclick = async () => { setAccessKey($('#aKey').value.trim()); toast('تم حفظ المفتاح — جارِ إعادة التحميل'); await store.init(); };
+  if (!OFFLINE) {
+    $('#aKeySave').onclick = async () => { setAccessKey($('#aKey').value.trim()); toast('تم حفظ المفتاح — جارِ إعادة التحميل'); await store.init(); };
+    return;
+  }
+  const act = (id, fn, msg) => { const b = $('#' + id); if (b) b.onclick = async () => { try { await fn(); if (msg) toast(msg); } catch (err) { if (err && err.name !== 'AbortError') toast(err.message || 'تعذّر تنفيذ العملية'); } }; };
+  act('fCreate', () => store.createFile(), 'تم إنشاء ملف البيانات — الحفظ صار تلقائي');
+  act('fOpen', () => { if (!confirm('فتح ملف بيانات موجود؟ البيانات المعروضة حالياً رح تتبدّل بمحتوى الملف.')) throw Object.assign(new Error(), { name: 'AbortError' }); return store.openFile(); }, 'تم فتح ملف البيانات');
+  act('fReconnect', () => store.reconnectFile(), '');
+  act('fUnlink', () => store.unlinkFile(), 'تم فك الربط — البيانات محفوظة على المتصفح');
+}
+
+function offlineSaveCard() {
+  const intro = '<h2 class="subhead" style="margin-bottom:12px">مكان الحفظ</h2>';
+  const p = (t) => `<p style="margin:0 0 12px;font-size:14px;color:var(--ink-2)">${t}</p>`;
+  if (!store.fileSupported) {
+    return `<section class="card">${intro}${p('البيانات محفوظة داخل هذا المتصفح. احفظ «نسخة احتياطية» بشكل دوري، لأنه مسح بيانات المتصفح بيمسحها. (ربط ملف بيانات تلقائي متاح على Chrome و Edge.)')}</section>`;
+  }
+  if (store.file && store.fileState === 'ok') {
+    return `<section class="card">${intro}${p(`كل تعديل بينحفظ تلقائياً بالملف <b dir="auto">${esc(store.file.name)}</b> على جهازك. تقدر تحطه بمجلد OneDrive أو Google Drive أو Dropbox عشان تفتحه من أكثر من جهاز (مش بنفس الوقت).`)}
+      <div class="data-actions"><button class="btn btn--ghost" id="fOpen" type="button">فتح ملف بيانات آخر</button><button class="btn btn--ghost btn--danger" id="fUnlink" type="button">فك ربط الملف</button></div></section>`;
+  }
+  if (store.file) {
+    return `<section class="card">${intro}${p(`ملف البيانات <b dir="auto">${esc(store.file.name)}</b> مربوط، بس المتصفح بده إذن كل ما تفتح البرنامج من جديد.`)}
+      <div class="data-actions"><button class="btn btn--primary" id="fReconnect" type="button">السماح وفتح ملف البيانات</button><button class="btn btn--ghost btn--danger" id="fUnlink" type="button">فك ربط الملف</button></div></section>`;
+  }
+  return `<section class="card">${intro}${p('البيانات حالياً محفوظة داخل المتصفح. للأمان اربطها بملف على جهازك وكل تعديل بينحفظ فيه تلقائياً.')}
+    <div class="data-actions"><button class="btn btn--primary" id="fCreate" type="button">إنشاء ملف بيانات على الجهاز</button><button class="btn btn--ghost" id="fOpen" type="button">فتح ملف بيانات موجود</button></div></section>`;
 }
 
 function pickFile(accept, cb) {

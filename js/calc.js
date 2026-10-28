@@ -97,54 +97,86 @@ function monthStatus(d, m) {
   return '✓ ضمن الرصيد';
 }
 
+// ---------- بداية الرصيد المدوّر لكل موظف ----------
+// carryFrom = "YYYY-MM": الرصيد المدوّر هو رصيد الموظف ببداية هذا الشهر
+// (الافتراضي: كانون الثاني من سنة الاحتساب = نفس سلوك الإكسيل)
+export function carryStart(emp, settings) {
+  const s = /^\d{4}-\d{2}$/.test(emp.carryFrom || '') ? emp.carryFrom : `${settings.year}-01`;
+  const [y, m] = s.split('-').map(Number);
+  return { y, m, key: y * 12 + (m - 1), date: ymd(y, m, 1), label: `${MONTHS[m - 1]} ${y}` };
+}
+const ymKey = (y, m) => y * 12 + (m - 1);
+
+// حساب شهر واحد
+function monthCalc(emp, moves, S, y, m, openD, openM) {
+  const start = ymd(y, m, 1);
+  const end = endOfMonth(y, m);
+  const active = emp.hireDate && emp.hireDate <= end;
+  const earnD = active ? Number(S.accDays) : 0;
+  const takenD = sumMoves(moves, emp.id, LEAVE, start, end);
+  const svc = active ? datedifY(emp.hireDate, end) : null;
+  const earnM = active ? (svc >= Number(S.thresh) ? Number(S.accHighMin) : Number(S.accLowMin)) : 0;
+  const takenM = sumMoves(moves, emp.id, EXIT, start, end);
+  return {
+    start, end, openD, earnD, takenD, closeD: openD + earnD - takenD,
+    openM, earnM, takenM, closeM: openM + earnM - takenM,
+  };
+}
+
 // ---------- كشف الموظف الشهري (شيت باسم الموظف) ----------
 export function statement(emp, moves, settings, period) {
   const { YR } = period;
   const S = settings;
-  const rows = [];
+  const cs = carryStart(emp, S);
   let openD = Number(emp.carryDays) || 0;
   let openM = Number(emp.carryMin) || 0;
-  for (let m = 1; m <= 12; m++) {
-    const start = ymd(YR, m, 1);
-    const end = endOfMonth(YR, m);
-    const active = emp.hireDate && emp.hireDate <= end;
-    const earnD = active ? Number(S.accDays) : 0;
-    const takenD = sumMoves(moves, emp.id, LEAVE, start, end);
-    const closeD = openD + earnD - takenD;
-    const svc = active ? datedifY(emp.hireDate, end) : null;
-    const earnM = active ? (svc >= Number(S.thresh) ? Number(S.accHighMin) : Number(S.accLowMin)) : 0;
-    const takenM = sumMoves(moves, emp.id, EXIT, start, end);
-    const closeM = openM + earnM - takenM;
-    rows.push({
-      m, name: MONTHS[m - 1], start, end,
-      openD, earnD, takenD, closeD,
-      openM, earnM, takenM, closeM,
-      status: monthStatus(closeD, closeM),
-      future: start > period.today,
-      current: m === period.curM,
-    });
-    openD = closeD;
-    openM = closeM;
+
+  // إذا الرصيد المدوّر من سنة سابقة: نكمل الحساب شهر بشهر لحد بداية سنة الاحتساب
+  let y = cs.y, m = cs.m;
+  while (ymKey(y, m) < ymKey(YR, 1)) {
+    const r = monthCalc(emp, moves, S, y, m, openD, openM);
+    openD = r.closeD; openM = r.closeM;
+    m += 1; if (m > 12) { m = 1; y += 1; }
   }
-  const totals = rows.reduce((t, r) => ({
+  const yearOpenD = openD, yearOpenM = openM;
+
+  const rows = [];
+  for (let mm = 1; mm <= 12; mm++) {
+    const base = { m: mm, name: MONTHS[mm - 1], start: ymd(YR, mm, 1), end: endOfMonth(YR, mm), future: ymd(YR, mm, 1) > period.today, current: mm === period.curM };
+    if (ymKey(YR, mm) < cs.key) { rows.push({ ...base, pending: true, status: '' }); continue; }
+    const r = monthCalc(emp, moves, S, YR, mm, openD, openM);
+    rows.push({ ...base, ...r, status: monthStatus(r.closeD, r.closeM) });
+    openD = r.closeD; openM = r.closeM;
+  }
+  const totals = rows.filter((r) => !r.pending).reduce((t, r) => ({
     earnD: t.earnD + r.earnD, takenD: t.takenD + r.takenD,
     earnM: t.earnM + r.earnM, takenM: t.takenM + r.takenM,
   }), { earnD: 0, takenD: 0, earnM: 0, takenM: 0 });
-  return { rows, totals };
+  return { rows, totals, carry: cs, yearOpenD, yearOpenM };
 }
 
 // ---------- الشيت الرئيسي: صف لكل موظف ----------
 export function employeeRow(emp, moves, settings, period) {
   const { YR, curM, curEnd, today } = period;
   const st = statement(emp, moves, settings, period);
+  const cs = st.carry;
   const svcYears = emp.hireDate ? datedifY(emp.hireDate, today) : null;
   const thresh = Number(settings.thresh);
   const category = !emp.hireDate ? '' : (svcYears !== null && svcYears >= thresh ? `${thresh} سنوات فأكثر` : `أقل من ${thresh} سنوات`);
-  const yearStart = ymd(YR, 1, 1);
+  // الحركات قبل بداية الرصيد المدوّر ما بتنحسب
+  const from = (d) => (d > cs.date ? d : cs.date);
+  const yearStart = from(ymd(YR, 1, 1));
   const takenD = sumMoves(moves, emp.id, LEAVE, yearStart, curEnd);
   const takenM = sumMoves(moves, emp.id, EXIT, yearStart, curEnd);
-  const balD = curM === 0 ? Number(emp.carryDays) || 0 : st.rows[curM - 1].closeD;
-  const balM = curM === 0 ? Number(emp.carryMin) || 0 : st.rows[curM - 1].closeM;
+  let balD, balM;
+  if (curM === 0 || st.rows[curM - 1].pending) {
+    // قبل أول شهر محسوب: الرصيد = رصيد بداية السنة (يساوي المدوّر إذا بيبلش بعدها)
+    balD = st.yearOpenD;
+    balM = st.yearOpenM;
+  } else {
+    balD = st.rows[curM - 1].closeD;
+    balM = st.rows[curM - 1].closeM;
+  }
   let status, level;
   if (balD < 0 && balM < 0) { status = '⚠ سالب الإجازات والمغادرات'; level = 'neg'; }
   else if (balD < 0) { status = '⚠ سالب رصيد الإجازات'; level = 'neg'; }
@@ -154,12 +186,12 @@ export function employeeRow(emp, moves, settings, period) {
 
   let monthD = '', monthM = '';
   if (curM > 0) {
-    const from = ymd(YR, curM, 1);
-    monthD = sumMoves(moves, emp.id, LEAVE, from, curEnd);
-    monthM = sumMoves(moves, emp.id, EXIT, from, curEnd);
+    const mFrom = from(ymd(YR, curM, 1));
+    monthD = mFrom <= curEnd ? sumMoves(moves, emp.id, LEAVE, mFrom, curEnd) : 0;
+    monthM = mFrom <= curEnd ? sumMoves(moves, emp.id, EXIT, mFrom, curEnd) : 0;
   }
   return {
-    emp,
+    emp, carry: cs,
     hireYear: emp.hireDate ? Number(emp.hireDate.slice(0, 4)) : '',
     svcYears, category, takenD, takenM, balD, balM, status, level,
     monthD, monthM, statement: st,
@@ -170,13 +202,8 @@ export function employeeRow(emp, moves, settings, period) {
 export function dashboard(state, period) {
   const { employees, moves, settings } = state;
   const rows = employees.map((e) => employeeRow(e, moves, settings, period));
-  const { YR, curM, curEnd } = period;
-  let monthD = 0, monthM = 0;
-  if (curM > 0) {
-    const from = ymd(YR, Math.max(curM, 1), 1);
-    monthD = sumMoves(moves, null, LEAVE, from, curEnd);
-    monthM = sumMoves(moves, null, EXIT, from, curEnd);
-  }
+  const monthD = rows.reduce((t, r) => t + (Number(r.monthD) || 0), 0);
+  const monthM = rows.reduce((t, r) => t + (Number(r.monthM) || 0), 0);
   return {
     rows,
     count: employees.length,
@@ -188,12 +215,14 @@ export function dashboard(state, period) {
 }
 
 // ---------- عمود "تحقق" بسجل الحركات ----------
-export function validateMove(mv, employees) {
+export function validateMove(mv, employees, settings) {
   if (!mv.date && !mv.empId) return '';
   if (!mv.date) return '⚠ أدخل التاريخ';
-  if (!employees.some((e) => e.id === mv.empId)) return '⚠ اسم غير موجود بالرئيسي';
+  const emp = employees.find((e) => e.id === mv.empId);
+  if (!emp) return '⚠ اسم غير موجود بالرئيسي';
   if (mv.type === LEAVE && (mv.days === '' || mv.days === null || mv.days === undefined)) return '⚠ أدخل عدد الأيام';
   if (mv.type === EXIT && (mv.minutes === '' || mv.minutes === null || mv.minutes === undefined)) return '⚠ أدخل المدة';
   if (!mv.type) return '⚠ اختر نوع الحركة';
+  if (settings && mv.date < carryStart(emp, settings).date) return '⚠ قبل بداية الرصيد المدوّر (غير محسوبة)';
   return '✓';
 }

@@ -320,12 +320,58 @@ td .neg { font-weight: 700; text-decoration: underline 2px var(--brand-orange); 
   .balance .kpi .v { font-size: 28px; }
 }
 
-/* print: statement */
+/* small additions */
+.export-bar { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.export-bar .btn svg, .toolbar .btn svg { width: 15px; height: 15px; }
+.row2.tight { gap: var(--space-1); grid-template-columns: 1.4fr 1fr; }
+.facts .wide { grid-column: 1 / -1; background: var(--orange-tint); }
+tr.is-pending td { color: var(--ink-2); background: var(--panel); }
+.pending { color: var(--muted); }
+.print-head, #printAll { display: none; }
+
+/* ============================================================
+   Print / PDF
+   ============================================================ */
+@page { size: A4 landscape; margin: 10mm; }
 @media print {
-  .topbar__actions, .tabs, .toolbar, .footer, .row-actions, .toast { display: none !important; }
-  body { background: #fff; }
-  .topbar { position: static; }
-  .view { padding: 0; }
-  .table-wrap { border: 0; overflow: visible; }
-  th, td { padding: 5px 6px; font-size: 11px; }
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  html, body { background: #fff; }
+  body { display: block; min-height: 0; font-size: 12px; }
+  .topbar, .tabs, .toolbar, .footer, .no-print, .row-actions, .toast, #view-entry, dialog { display: none !important; }
+  .view { padding: 0; max-width: none; }
+  .toolbar + .section-title, .print-head + .section-title { display: none; }
+
+  .print-head {
+    display: flex; align-items: center; gap: 16px;
+    border-bottom: 3px solid var(--brand-orange); padding-bottom: 8px; margin-bottom: 12px;
+  }
+  .print-head img { height: 34px; width: auto; }
+  .print-head__t { display: flex; flex-direction: column; line-height: 1.4; }
+  .print-head__t b { font-size: 17px; }
+  .print-head__t span, .print-head__d { font-size: 11px; color: var(--ink-2); }
+  .print-head__d { margin-inline-start: auto; text-align: left; }
+
+  .kpis { grid-template-columns: repeat(6, 1fr); gap: 6px; margin-bottom: 12px; }
+  .kpi { padding: 8px 10px; }
+  .kpi .k { min-height: 0; font-size: 10px; }
+  .kpi .v { font-size: 20px; }
+  .st-head { grid-template-columns: 1.2fr 1fr; gap: 12px; margin-bottom: 10px; }
+  .facts > div { padding: 5px 8px; }
+  .facts .v { font-size: 12px; }
+  .balance .kpi .v { font-size: 22px; }
+
+  .table-wrap { border: 1px solid var(--rule); overflow: visible; border-radius: 0; }
+  table { font-size: 10px; }
+  th, td { padding: 4px 5px; white-space: normal; }
+  thead th { min-width: 0; font-size: 9.5px; }
+  thead { display: table-header-group; }
+  tr { break-inside: avoid; }
+  .chip { font-size: 9px; padding: 0 6px; }
+  .name-link { text-decoration: none; }
+
+  /* كشوفات كل الموظفين */
+  body.printing-all #printHead, body.printing-all #panel { display: none !important; }
+  body.printing-all #printAll { display: block; }
+  .print-page { break-after: page; }
+  .print-page:last-child { break-after: auto; }
 }

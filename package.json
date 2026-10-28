@@ -5,9 +5,15 @@
   "type": "module",
   "description": "نظام الإجازات والمغادرات — واجهة إدخال بسيطة بنفس معادلات ملف الإكسيل",
   "scripts": {
-    "dev": "netlify dev"
+    "dev": "netlify dev",
+    "build:offline": "node tools/build-offline.mjs"
   },
   "dependencies": {
     "@netlify/blobs": "10.7.13"
+  },
+  "devDependencies": {
+    "esbuild": "0.24.2",
+    "xlsx": "0.18.5",
+    "@fontsource/ibm-plex-sans-arabic": "5.1.1"
   }
 }
