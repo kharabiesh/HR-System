@@ -727,3 +727,24 @@ function importLegacy_(ss, me, data) {
     return { ok: true, employees: ne, moves: nl, version: bumpVersion_() };
   } finally { lock.releaseLock(); }
 }
+
+// ============================================================
+//  طوارئ: إذا المدير نسي رقمه السري
+//  افتح المشروع على script.google.com ← اختار resetAdminPin ← Run
+//  بيطلع بالـ Execution log اسم كل مدير ورقم سري جديد إله
+// ============================================================
+function resetAdminPin() {
+  var ss = ss_();
+  var users = readTable_(ss, 'users');
+  var admins = users.filter(function (u) { return u.role === 'admin' && u.active !== 'لا'; });
+  if (!admins.length) admins = users.filter(function (u) { return u.role === 'admin'; }).slice(0, 1);
+  if (!admins.length) { Logger.log('ما في أي حساب مدير'); return; }
+  var sys = { name: 'النظام', dept: 'استعادة الرقم السري' };
+  admins.forEach(function (u) {
+    var pin = String(Math.floor(100000 + Math.random() * 900000));
+    updateRow_(ss, 'users', u._row, { pinHash: hashPin_(pin), active: 'نعم' }, sys);
+    log_(ss, sys, 'users', 'استعادة الرقم السري', u.id, u.name);
+    Logger.log('المدير: ' + u.name + ' — الرقم السري الجديد: ' + pin);
+  });
+  bumpVersion_();
+}
